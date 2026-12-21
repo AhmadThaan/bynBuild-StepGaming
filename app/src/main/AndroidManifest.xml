@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
 
     <!-- يسمح بقراءة التطبيقات القابلة للتشغيل دون صلاحية QUERY_ALL_PACKAGES -->
@@ -19,6 +20,9 @@
         android:label="Step Gaming"
         android:supportsRtl="true"
         android:theme="@style/Theme.XPGameZone">
+        <meta-data
+            android:name="com.startapp.sdk.APPLICATION_ID"
+            android:value="211104021" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,5 +1,6 @@
 package com.xp.gamezone
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
@@ -17,8 +18,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -122,7 +126,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
+import com.startapp.sdk.ads.banner.Banner
+import com.startapp.sdk.ads.banner.BannerListener
+import com.startapp.sdk.adsbase.Ad
+import com.startapp.sdk.adsbase.StartAppAd
+import com.startapp.sdk.adsbase.StartAppSDK
+import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener
+import com.startapp.sdk.adsbase.adlisteners.AdEventListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -137,10 +149,11 @@ import androidx.compose.material.icons.filled.Settings as SettingsIcon
 
 /* ======================================================================
  *  Step Gaming — تطبيق كامل في ملف Kotlin واحد
- *  الأقسام: اللغة • الألوان • الأصوات • التخزين • قراءة الجهاز • الأدوات • الواجهة
+ *  الأقسام: اللغة • الألوان • الأصوات • التخزين • قراءة الجهاز • الأدوات • الإعلانات • الواجهة
  * ====================================================================== */
 
 const val APP_NAME = "Step Gaming"
+const val STARTAPP_APP_ID = "211104021"
 const val URL_YOUTUBE = "https://youtube.com/@step_player?si=QNJtwqOUK_Im4Qb4"
 const val URL_TELEGRAM = "https://t.me/Step2Player"
 const val URL_INSTAGRAM = "https://www.instagram.com/step._.player?dmpr=dXc1bTNqcmZibmVj"
@@ -647,6 +660,102 @@ fun cleanMemory(c: Context, keep: Set<String>): Pair<Long, Long> {
     return Pair(before, free())
 }
 
+// ------------------------------------------------------------ الإعلانات (Start.io)
+object AdManager {
+    private const val INTERSTITIAL_COOLDOWN_MS = 60_000L
+    private const val RETRY_COOLDOWN_MS = 30_000L
+    private var lastShownAtMs = 0L
+    private var lastLoadAttemptMs = 0L
+    private var interstitialAd: StartAppAd? = null
+    private var sdkReady = false
+    private var isLoading = false
+    private var isReady = false
+
+    fun init(activity: Activity) {
+        try {
+            interstitialAd = StartAppAd(activity)
+            StartAppSDK.initParams(activity, STARTAPP_APP_ID)
+                .setReturnAdsEnabled(false)
+                .setCallback {
+                    sdkReady = true
+                    preload()
+                }
+                .init()
+            StartAppAd.disableSplash()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun clear() {
+        interstitialAd = null
+        sdkReady = false
+        isLoading = false
+        isReady = false
+    }
+
+    fun preload() {
+        val ad = interstitialAd ?: return
+        if (!sdkReady || isLoading || isReady) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastLoadAttemptMs != 0L && now - lastLoadAttemptMs < RETRY_COOLDOWN_MS) return
+        lastLoadAttemptMs = now
+        isLoading = true
+        try {
+            ad.loadAd(object : AdEventListener {
+                override fun onReceiveAd(ad: Ad) {
+                    isLoading = false
+                    isReady = true
+                }
+
+                override fun onFailedToReceiveAd(ad: Ad?) {
+                    isLoading = false
+                    isReady = false
+                }
+            })
+        } catch (_: Throwable) {
+            isLoading = false
+            isReady = false
+        }
+    }
+
+    fun showInterstitial() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastShownAtMs != 0L && now - lastShownAtMs < INTERSTITIAL_COOLDOWN_MS) return
+        val ad = interstitialAd ?: return
+        if (!isReady) {
+            preload()
+            return
+        }
+        try {
+            val shown = ad.showAd(object : AdDisplayListener {
+                override fun adHidden(ad: Ad?) {
+                    lastLoadAttemptMs = 0L
+                    preload()
+                }
+
+                override fun adDisplayed(ad: Ad?) {
+                    lastShownAtMs = SystemClock.elapsedRealtime()
+                    isReady = false
+                }
+
+                override fun adClicked(ad: Ad?) {}
+
+                override fun adNotDisplayed(ad: Ad?) {
+                    isReady = false
+                    preload()
+                }
+            })
+            if (shown) {
+                lastShownAtMs = now
+                isReady = false
+            }
+        } catch (_: Throwable) {
+            isReady = false
+            preload()
+        }
+    }
+}
+
 // ------------------------------------------------------------ النشاط الرئيسي
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -655,6 +764,7 @@ class MainActivity : ComponentActivity() {
         L.ar = Prefs.lang == "ar"
         Sfx.enabled = Prefs.sound
         Sfx.init()
+        AdManager.init(this)
         setContent {
             XpTheme {
                 CompositionLocalProvider(
@@ -664,6 +774,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        AdManager.clear()
+        super.onDestroy()
     }
 }
 
@@ -848,6 +963,56 @@ fun SocialPanel() {
     }
 }
 
+@Composable
+fun StartAppBanner(modifier: Modifier = Modifier) {
+    var adLoaded by remember { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth().background(Ink2)) {
+        if (adLoaded) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+        }
+        Box(
+            modifier = if (adLoaded) {
+                Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            } else {
+                Modifier.fillMaxWidth().height(0.dp)
+            },
+            contentAlignment = Alignment.Center
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { context ->
+                    try {
+                        Banner(
+                            context,
+                            object : BannerListener {
+                                override fun onReceiveAd(view: View) {
+                                    adLoaded = true
+                                }
+
+                                override fun onFailedToReceiveAd(view: View?) {
+                                    adLoaded = false
+                                }
+
+                                override fun onImpression(view: View?) {}
+
+                                override fun onClick(view: View?) {}
+                            }
+                        ).apply {
+                            id = View.generateViewId()
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                        }
+                    } catch (_: Throwable) {
+                        View(context)
+                    }
+                }
+            )
+        }
+    }
+}
+
 // ------------------------------------------------------------ الجذر
 @Composable
 fun XpApp() {
@@ -915,20 +1080,30 @@ fun XpApp() {
     Box(Modifier.fillMaxSize().background(Ink)) {
         Scaffold(
             containerColor = Ink,
-            bottomBar = { BottomBar(tab) { tab = it } }
+            bottomBar = {
+                BottomBar(tab) { newTab ->
+                    val prev = tab
+                    tab = newTab
+                    if (prev != newTab && (prev == 2 || newTab == 2)) {
+                        AdManager.showInterstitial()
+                    }
+                }
+            }
         ) { pad ->
             Box(Modifier.padding(pad).statusBarsPadding()) {
                 when (tab) {
                     0 -> HomeScreen(
                         m = m, limit = limit, games = games.toSet(),
-                        onMetrics = { m = it }, onAct = doAct, onGoGames = { tab = 1 }
+                        onMetrics = { m = it }, onAct = doAct, onGoGames = { tab = 1 },
+                        onShowInterstitial = { AdManager.showInterstitial() }
                     )
                     1 -> GamesScreen(games)
                     else -> ToolsScreen(
                         m = m, dnd = dnd, limit = limit,
                         onDnd = { dnd = it },
                         onLimit = { limit = it },
-                        onClean = { doAct(Act.CLEAN) }
+                        onClean = { doAct(Act.CLEAN) },
+                        onShowInterstitial = { AdManager.showInterstitial() }
                     )
                 }
             }
@@ -1074,7 +1249,8 @@ fun HomeScreen(
     games: Set<String>,
     onMetrics: (Metrics) -> Unit,
     onAct: (Act) -> Unit,
-    onGoGames: () -> Unit
+    onGoGames: () -> Unit,
+    onShowInterstitial: () -> Unit
 ) {
     val ctx = LocalContext.current
     val tap = rememberTap()
@@ -1123,15 +1299,17 @@ fun HomeScreen(
             }
             prepStep = 4
             tap(Fx.SUCCESS)
+            onShowInterstitial()
         }
         Unit
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 14.dp, bottom = 24.dp)
-    ) {
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 14.dp, bottom = 24.dp)
+        ) {
         item { Hero(m, score) }
 
         if (m.temp >= limit) {
@@ -1258,6 +1436,8 @@ fun HomeScreen(
         }
 
         item { SocialPanel() }
+        }
+        StartAppBanner()
     }
 }
 
@@ -1448,7 +1628,8 @@ fun ToolsScreen(
     limit: Float,
     onDnd: (Boolean) -> Unit,
     onLimit: (Float) -> Unit,
-    onClean: () -> Unit
+    onClean: () -> Unit,
+    onShowInterstitial: () -> Unit
 ) {
     val ctx = LocalContext.current
     val tap = rememberTap()
@@ -1540,6 +1721,7 @@ fun ToolsScreen(
                         pingRes = res
                         pingRunning = false
                         tap(if (res.isEmpty()) Fx.ERROR else Fx.SUCCESS)
+                        onShowInterstitial()
                     }
                 }
             }
