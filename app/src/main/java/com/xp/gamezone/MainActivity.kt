@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -135,9 +136,30 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.material.icons.filled.Settings as SettingsIcon
 
 /* ======================================================================
- *  XP Game Zone  —  تطبيق كامل في ملف Kotlin واحد
- *  الأقسام: الألوان • الأصوات • التخزين • قراءة الجهاز • الأدوات • الواجهة
+ *  Step Gaming — تطبيق كامل في ملف Kotlin واحد
+ *  الأقسام: اللغة • الألوان • الأصوات • التخزين • قراءة الجهاز • الأدوات • الواجهة
  * ====================================================================== */
+
+const val APP_NAME = "Step Gaming"
+const val URL_YOUTUBE = "https://youtube.com/@step_player?si=QNJtwqOUK_Im4Qb4"
+const val URL_TELEGRAM = "https://t.me/Step2Player"
+const val URL_INSTAGRAM = "https://www.instagram.com/step._.player?dmpr=dXc1bTNqcmZibmVj"
+
+// ------------------------------------------------------------ اللغة (عربي / English)
+object L {
+    var ar by mutableStateOf(true)
+}
+
+/** يعيد النص بحسب اللغة الحالية. القراءة من حالة Compose تجعل الواجهة تتحدّث عند تبديل اللغة. */
+fun t(ar: String, en: String): String = if (L.ar) ar else en
+
+fun setLang(ar: Boolean) {
+    L.ar = ar
+    Prefs.lang = if (ar) "ar" else "en"
+}
+
+/** يعزل الأرقام والوحدات داخل النص العربي لتبقى مرتبة (مثل 30.6 GB). */
+fun ltr(s: String): String = "\u2066$s\u2069"
 
 // ------------------------------------------------------------ الألوان
 val Ink = Color(0xFF0A0610)
@@ -321,9 +343,12 @@ fun rememberTap(): (Fx) -> Unit {
 object Prefs {
     private lateinit var sp: SharedPreferences
     fun init(c: Context) {
-        sp = c.getSharedPreferences("xp_gamezone", Context.MODE_PRIVATE)
+        sp = c.getSharedPreferences("step_gaming", Context.MODE_PRIVATE)
     }
 
+    var lang: String
+        get() = sp.getString("lang", if (Locale.getDefault().language == "ar") "ar" else "en") ?: "ar"
+        set(v) { sp.edit().putString("lang", v).apply() }
     var sound: Boolean
         get() = sp.getBoolean("sound", true)
         set(v) { sp.edit().putBoolean("sound", v).apply() }
@@ -391,37 +416,54 @@ fun readMetrics(c: Context): Metrics {
     )
 }
 
+/** يقيس زمن الاتصال بعدة خوادم، فإن حُجب أحدها جرّب التالي. */
 suspend fun measurePing(samples: Int): List<Int> = withContext(Dispatchers.IO) {
+    val targets = listOf(
+        Pair("8.8.8.8", 53),
+        Pair("1.1.1.1", 443),
+        Pair("www.google.com", 443),
+        Pair("8.8.4.4", 53)
+    )
     val out = ArrayList<Int>()
     repeat(samples) {
-        try {
-            val s = java.net.Socket()
-            val t0 = System.nanoTime()
-            s.connect(java.net.InetSocketAddress("1.1.1.1", 443), 2000)
-            out.add(((System.nanoTime() - t0) / 1_000_000L).toInt())
-            s.close()
-        } catch (_: Throwable) {
+        for (tg in targets) {
+            try {
+                val s = java.net.Socket()
+                val t0 = System.nanoTime()
+                s.connect(java.net.InetSocketAddress(tg.first, tg.second), 1800)
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).toInt()
+                s.close()
+                out.add(ms)
+                break
+            } catch (_: Throwable) {
+            }
         }
     }
     out
 }
 
 fun pingQuality(ms: Int): String = when {
-    ms <= 50 -> "ممتاز"
-    ms <= 100 -> "جيد"
-    ms <= 180 -> "متوسط"
-    else -> "سيئ"
+    ms <= 50 -> t("ممتاز", "Excellent")
+    ms <= 100 -> t("جيد", "Good")
+    ms <= 180 -> t("متوسط", "Fair")
+    else -> t("سيئ", "Poor")
 }
 
-val thermalNames = listOf("مستقر", "خفيف", "متوسط", "شديد", "حرج", "طارئ", "إيقاف")
+fun thermalName(i: Int): String {
+    val ar = listOf("مستقر", "خفيف", "متوسط", "شديد", "حرج", "طارئ", "إيقاف")
+    val en = listOf("Stable", "Light", "Moderate", "Severe", "Critical", "Emergency", "Shutdown")
+    return if (i in 0..6) t(ar[i], en[i]) else "—"
+}
 
 // ------------------------------------------------------------ تقييم الجاهزية
-enum class Act(val label: String) {
-    STORAGE("إدارة التخزين"),
-    CLEAN("تنظيف الذاكرة"),
-    BATTERY("توفير الطاقة"),
-    DND("عدم الإزعاج"),
-    NET("إعدادات الواي فاي")
+enum class Act(val ar: String, val en: String) {
+    STORAGE("إدارة التخزين", "Manage storage"),
+    CLEAN("تنظيف الذاكرة", "Clean memory"),
+    BATTERY("توفير الطاقة", "Battery saver"),
+    DND("عدم الإزعاج", "Do Not Disturb"),
+    NET("إعدادات الواي فاي", "Wi-Fi settings");
+
+    fun label(): String = t(ar, en)
 }
 
 data class Issue(val title: String, val tip: String, val act: Act?)
@@ -431,44 +473,80 @@ fun assess(m: Metrics, limit: Float): Pair<Int, List<Issue>> {
     val l = ArrayList<Issue>()
     if (m.temp >= limit + 3f) {
         s -= 40
-        l.add(Issue("الهاتف ساخن جدًا", "أوقف اللعب دقائق، وأخرج الغطاء، وابتعد عن الشمس والشاحن.", null))
+        l.add(Issue(
+            t("الهاتف ساخن جدًا", "Phone is very hot"),
+            t("أوقف اللعب دقائق، وأخرج الغطاء، وابتعد عن الشمس والشاحن.", "Stop playing for a few minutes, remove the case, and keep it away from sun and chargers."),
+            null
+        ))
     } else if (m.temp >= limit) {
         s -= 25
-        l.add(Issue("الحرارة مرتفعة", "خفّض الرسوميات أو عدد الإطارات، وفكّر باستراحة قصيرة.", null))
+        l.add(Issue(
+            t("الحرارة مرتفعة", "Temperature is high"),
+            t("خفّض الرسوميات أو عدد الإطارات، وفكّر باستراحة قصيرة.", "Lower graphics or frame rate, and consider a short break."),
+            null
+        ))
     } else if (m.temp >= limit - 4f) {
         s -= 8
     }
     val ramPct = (m.ramFreeMb * 100 / m.ramTotalMb).toInt()
     if (ramPct < 15) {
         s -= 25
-        l.add(Issue("الذاكرة العشوائية شبه ممتلئة", "نظّف الذاكرة وأغلق التطبيقات المفتوحة قبل اللعب.", Act.CLEAN))
+        l.add(Issue(
+            t("الذاكرة العشوائية شبه ممتلئة", "Memory is almost full"),
+            t("نظّف الذاكرة وأغلق التطبيقات المفتوحة قبل اللعب.", "Clean memory and close open apps before playing."),
+            Act.CLEAN
+        ))
     } else if (ramPct < 25) {
         s -= 12
-        l.add(Issue("الذاكرة العشوائية منخفضة", "تنظيف الذاكرة قد يحرر جزءًا منها.", Act.CLEAN))
+        l.add(Issue(
+            t("الذاكرة العشوائية منخفضة", "Memory is low"),
+            t("تنظيف الذاكرة قد يحرر جزءًا منها.", "Cleaning memory may free some of it."),
+            Act.CLEAN
+        ))
     }
     val stPct = (m.stFreeGb * 100f / m.stTotalGb).toInt()
     if (stPct < 10) {
         s -= 20
-        l.add(Issue("التخزين ممتلئ تقريبًا", "اترك 15% على الأقل فارغة، فالهاتف الممتلئ يصبح بطيئًا.", Act.STORAGE))
+        l.add(Issue(
+            t("التخزين ممتلئ تقريبًا", "Storage is almost full"),
+            t("اترك 15% على الأقل فارغة، فالهاتف الممتلئ يصبح بطيئًا.", "Keep at least 15% free; a full phone gets slow."),
+            Act.STORAGE
+        ))
     } else if (stPct < 20) {
         s -= 8
-        l.add(Issue("مساحة التخزين تقترب من النفاد", "احذف الملفات الكبيرة أو التطبيقات غير المستخدمة.", Act.STORAGE))
+        l.add(Issue(
+            t("مساحة التخزين تقترب من النفاد", "Storage is running low"),
+            t("احذف الملفات الكبيرة أو التطبيقات غير المستخدمة.", "Delete large files or unused apps."),
+            Act.STORAGE
+        ))
     }
     val p = m.ping
     if (m.pingDone) {
         if (p == null) {
             s -= 10
-            l.add(Issue("تعذّر قياس زمن الاستجابة", "تحقق من الاتصال بالإنترنت.", Act.NET))
+            l.add(Issue(
+                t("تعذّر قياس زمن الاستجابة", "Couldn't measure latency"),
+                t("تحقق من الاتصال بالإنترنت.", "Check your internet connection."),
+                Act.NET
+            ))
         } else if (p > 150) {
             s -= 20
-            l.add(Issue("زمن الاستجابة مرتفع (${p}ms)", "اقترب من الراوتر أو جرّب شبكة أخرى، فهذا سبب اللاق الأول.", Act.NET))
+            l.add(Issue(
+                t("زمن الاستجابة مرتفع (${ltr("$p ms")})", "High latency (${ltr("$p ms")})"),
+                t("اقترب من الراوتر أو جرّب شبكة أخرى، فهذا سبب اللاق الأول.", "Move closer to the router or try another network; this is the top cause of lag."),
+                Act.NET
+            ))
         } else if (p > 80) {
             s -= 10
         }
     }
     if (m.battery < 20 && !m.charging) {
         s -= 15
-        l.add(Issue("البطارية منخفضة", "فعّل توفير الطاقة أو اشحن الهاتف قبل جلسة طويلة.", Act.BATTERY))
+        l.add(Issue(
+            t("البطارية منخفضة", "Battery is low"),
+            t("فعّل توفير الطاقة أو اشحن الهاتف قبل جلسة طويلة.", "Turn on battery saver or charge before a long session."),
+            Act.BATTERY
+        ))
     }
     return Pair(s.coerceIn(0, 100), l)
 }
@@ -476,6 +554,14 @@ fun assess(m: Metrics, limit: Float): Pair<Int, List<Issue>> {
 // ------------------------------------------------------------ أدوات النظام
 fun toast(c: Context, msg: String) {
     Toast.makeText(c, msg, Toast.LENGTH_SHORT).show()
+}
+
+fun openUrl(c: Context, url: String) {
+    try {
+        c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Throwable) {
+        toast(c, t("تعذّر فتح الرابط", "Couldn't open the link"))
+    }
 }
 
 fun openSettings(c: Context, action: String) {
@@ -566,11 +652,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(applicationContext)
+        L.ar = Prefs.lang == "ar"
         Sfx.enabled = Prefs.sound
         Sfx.init()
         setContent {
             XpTheme {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides if (L.ar) LayoutDirection.Rtl else LayoutDirection.Ltr
+                ) {
                     XpApp()
                 }
             }
@@ -731,6 +820,34 @@ fun ScoreRing(score: Int) {
     }
 }
 
+@Composable
+fun LangChip(modifier: Modifier = Modifier) {
+    val tap = rememberTap()
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.35f))
+            .border(1.dp, Line, shape)
+            .clickable { tap(Fx.SELECT); setLang(!L.ar) }
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(if (L.ar) "English" else "العربية", fontWeight = FontWeight.Black, color = Bone, fontSize = 13.sp)
+    }
+}
+
+@Composable
+fun SocialPanel() {
+    val ctx = LocalContext.current
+    Panel {
+        SectionTitle(t("تابع $APP_NAME", "Follow $APP_NAME"))
+        Text(t("قنواتنا الرسمية على المنصات", "Our official channels"), color = Mute, fontSize = 14.sp)
+        XpButton("YouTube", Modifier.fillMaxWidth(), fx = Fx.SELECT, color = Color(0xFFE62117)) { openUrl(ctx, URL_YOUTUBE) }
+        XpButton("Telegram", Modifier.fillMaxWidth(), fx = Fx.SELECT, color = Color(0xFF229ED9)) { openUrl(ctx, URL_TELEGRAM) }
+        XpButton("Instagram", Modifier.fillMaxWidth(), fx = Fx.SELECT, color = Color(0xFFC13584)) { openUrl(ctx, URL_INSTAGRAM) }
+    }
+}
+
 // ------------------------------------------------------------ الجذر
 @Composable
 fun XpApp() {
@@ -777,16 +894,19 @@ fun XpApp() {
                 if (dndGranted(ctx)) {
                     setDnd(ctx, true)
                     dnd = true
-                    toast(ctx, "تم تفعيل عدم الإزعاج")
+                    toast(ctx, t("تم تفعيل عدم الإزعاج", "Do Not Disturb is on"))
                 } else {
-                    toast(ctx, "امنح التطبيق إذن عدم الإزعاج")
+                    toast(ctx, t("امنح التطبيق إذن عدم الإزعاج", "Grant Do Not Disturb access to the app"))
                     openSettings(ctx, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                 }
             }
             Act.CLEAN -> scope.launch {
                 val r = withContext(Dispatchers.IO) { cleanMemory(ctx, games.toSet()) }
                 val freed = maxOf(0L, r.second - r.first)
-                toast(ctx, "الذاكرة الحرة الآن ${r.second} MB (+$freed)")
+                toast(
+                    ctx,
+                    t("الذاكرة الحرة الآن ${ltr("${r.second} MB")} (+${ltr("$freed")})", "Free memory now ${ltr("${r.second} MB")} (+${ltr("$freed")})")
+                )
                 tap(Fx.SUCCESS)
             }
         }
@@ -808,8 +928,7 @@ fun XpApp() {
                         m = m, dnd = dnd, limit = limit,
                         onDnd = { dnd = it },
                         onLimit = { limit = it },
-                        onClean = { doAct(Act.CLEAN) },
-                        games = games.toSet()
+                        onClean = { doAct(Act.CLEAN) }
                     )
                 }
             }
@@ -823,9 +942,9 @@ fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
     val tap = rememberTap()
     NavigationBar(containerColor = Ink2) {
         val items = listOf(
-            Triple("الرئيسية", Icons.Filled.Home, 0),
-            Triple("ألعابي", Icons.Filled.PlayArrow, 1),
-            Triple("الأدوات", Icons.Filled.Build, 2)
+            Triple(t("الرئيسية", "Home"), Icons.Filled.Home, 0),
+            Triple(t("ألعابي", "My games"), Icons.Filled.PlayArrow, 1),
+            Triple(t("الأدوات", "Tools"), Icons.Filled.Build, 2)
         )
         items.forEach { (label, icon, i) ->
             NavigationBarItem(
@@ -863,12 +982,12 @@ fun Splash() {
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Image(
-                painter = painterResource(R.drawable.xp_logo),
-                contentDescription = "شعار XP",
+                painter = painterResource(R.drawable.app_logo),
+                contentDescription = APP_NAME,
                 modifier = Modifier.size(260.dp).graphicsLayer { scaleX = sc; scaleY = sc; alpha = al }
             )
-            Text("XP GAME ZONE", fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = Bone.copy(alpha = al))
-            Text("مركز تجهيز الألعاب", color = Mute.copy(alpha = al))
+            Text(APP_NAME, fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp, color = Bone.copy(alpha = al))
+            Text(t("مركز تجهيز الألعاب", "Game prep center"), color = Mute.copy(alpha = al))
         }
     }
 }
@@ -901,19 +1020,19 @@ fun Hero(m: Metrics, score: Int) {
             )
         }
         Text(
-            "XP",
-            modifier = Modifier.align(Alignment.BottomEnd).offset(y = 24.dp),
+            "STEP",
+            modifier = Modifier.align(Alignment.BottomEnd).offset(y = 20.dp),
             style = TextStyle(
-                fontSize = 150.sp,
+                fontSize = 110.sp,
                 fontWeight = FontWeight.Black,
-                color = Color.White.copy(alpha = 0.14f),
+                color = Color.White.copy(alpha = 0.12f),
                 drawStyle = Stroke(width = 3f)
             )
         )
-        // في الواجهة اليمين-إلى-اليسار: End هو اليسار
+        // End هو اليسار في العربية واليمين في الإنجليزية
         Image(
-            painter = painterResource(R.drawable.xp_logo),
-            contentDescription = "شعار XP",
+            painter = painterResource(R.drawable.app_logo),
+            contentDescription = APP_NAME,
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -921,22 +1040,24 @@ fun Hero(m: Metrics, score: Int) {
                 .offset(y = 14.dp)
                 .graphicsLayer { translationY = floatY }
         )
+        LangChip(Modifier.align(Alignment.TopStart).padding(12.dp))
         Column(
             Modifier.align(Alignment.CenterStart).padding(start = 20.dp).fillMaxWidth(0.5f),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("XP GAME ZONE", fontSize = 21.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp, color = Bone, textAlign = TextAlign.Start)
-            Text("مركز تجهيز الألعاب", fontSize = 14.sp, color = Mute)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(18.dp))
+            Text(APP_NAME, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, color = Bone, textAlign = TextAlign.Start)
+            Text(t("مركز تجهيز الألعاب", "Game prep center"), fontSize = 14.sp, color = Mute)
+            Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ScoreRing(score)
                 Column {
-                    Text("جاهزية الجهاز", fontSize = 13.sp, color = Mute)
+                    Text(t("جاهزية الجهاز", "Device readiness"), fontSize = 13.sp, color = Mute)
                     Text(
                         when {
-                            score >= 80 -> "ممتازة"
-                            score >= 55 -> "متوسطة"
-                            else -> "ضعيفة"
+                            score >= 80 -> t("ممتازة", "Excellent")
+                            score >= 55 -> t("متوسطة", "Fair")
+                            else -> t("ضعيفة", "Poor")
                         },
                         fontWeight = FontWeight.Black, fontSize = 18.sp, color = Bone
                     )
@@ -962,7 +1083,12 @@ fun HomeScreen(
 
     var prepStep by remember { mutableIntStateOf(-1) } // -1 خامل، 0..3 يعمل، 4 انتهى
     val report = remember { mutableStateListOf<String>() }
-    val steps = listOf("فحص الجهاز", "تنظيف الذاكرة", "عدم الإزعاج", "اختبار الاتصال")
+    val steps = listOf(
+        t("فحص الجهاز", "Scan device"),
+        t("تنظيف الذاكرة", "Clean memory"),
+        t("عدم الإزعاج", "Do Not Disturb"),
+        t("اختبار الاتصال", "Connection test")
+    )
 
     val runPrep: () -> Unit = {
         scope.launch {
@@ -972,28 +1098,28 @@ fun HomeScreen(
             delay(500)
             val s = withContext(Dispatchers.IO) { readMetrics(ctx) }
             onMetrics(s.copy(ping = m.ping, pingDone = m.pingDone))
-            report.add("الحرارة ${f1(s.temp)}°C • البطارية ${s.battery}%")
+            report.add(t("الحرارة ${ltr("${f1(s.temp)}°C")} • البطارية ${ltr("${s.battery}%")}", "Temperature ${ltr("${f1(s.temp)}°C")} • Battery ${ltr("${s.battery}%")}"))
             tap(Fx.CLICK)
             prepStep = 1
             val r = withContext(Dispatchers.IO) { cleanMemory(ctx, games) }
-            report.add("الذاكرة الحرة: ${r.first} MB ← ${r.second} MB")
+            report.add(t("الذاكرة الحرة: ${ltr("${r.first} MB")} ← ${ltr("${r.second} MB")}", "Free memory: ${ltr("${r.first} MB")} → ${ltr("${r.second} MB")}"))
             tap(Fx.CLICK)
             prepStep = 2
             delay(350)
             if (dndGranted(ctx)) {
                 setDnd(ctx, true)
-                report.add("تم تفعيل عدم الإزعاج")
+                report.add(t("تم تفعيل عدم الإزعاج", "Do Not Disturb is on"))
             } else {
-                report.add("عدم الإزعاج غير مفعّل، امنح الإذن من تبويب الأدوات")
+                report.add(t("عدم الإزعاج غير مفعّل، امنح الإذن من تبويب الأدوات", "Do Not Disturb is off; grant access from the Tools tab"))
             }
             tap(Fx.CLICK)
             prepStep = 3
             val p = measurePing(3)
             if (p.isEmpty()) {
-                report.add("تعذّر قياس زمن الاستجابة")
+                report.add(t("تعذّر قياس زمن الاستجابة", "Couldn't measure latency"))
             } else {
                 val a = p.average().toInt()
-                report.add("زمن الاستجابة ${a}ms (${pingQuality(a)})")
+                report.add(t("زمن الاستجابة ${ltr("$a ms")} (${pingQuality(a)})", "Latency ${ltr("$a ms")} (${pingQuality(a)})"))
             }
             prepStep = 4
             tap(Fx.SUCCESS)
@@ -1017,17 +1143,26 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(Icons.Filled.Warning, contentDescription = null, tint = Bad)
-                    Text("الحرارة ${f1(m.temp)}°C تجاوزت حدّك ${limit.toInt()}°C. خذ استراحة وخفّض الرسوميات.", color = Bone, fontWeight = FontWeight.Bold)
+                    Text(
+                        t(
+                            "الحرارة ${ltr("${f1(m.temp)}°C")} تجاوزت حدّك ${ltr("${limit.toInt()}°C")}. خذ استراحة وخفّض الرسوميات.",
+                            "Temperature ${ltr("${f1(m.temp)}°C")} passed your limit ${ltr("${limit.toInt()}°C")}. Take a break and lower graphics."
+                        ),
+                        color = Bone, fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
 
         item {
             Panel {
-                SectionTitle("تجهيز جلسة اللعب")
+                SectionTitle(t("تجهيز جلسة اللعب", "Game session prep"))
                 if (prepStep == -1) {
-                    Text("فحص سريع، تنظيف الذاكرة، عدم الإزعاج، واختبار الاتصال في ضغطة واحدة.", color = Mute, fontSize = 14.sp)
-                    XpButton("ابدأ التجهيز", Modifier.fillMaxWidth(), fx = Fx.CLICK) { runPrep() }
+                    Text(
+                        t("فحص سريع، تنظيف الذاكرة، عدم الإزعاج، واختبار الاتصال في ضغطة واحدة.", "Quick scan, memory cleanup, Do Not Disturb and a connection test in one tap."),
+                        color = Mute, fontSize = 14.sp
+                    )
+                    XpButton(t("ابدأ التجهيز", "Start prep"), Modifier.fillMaxWidth(), fx = Fx.CLICK) { runPrep() }
                 } else {
                     steps.forEachIndexed { i, s ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1042,8 +1177,8 @@ fun HomeScreen(
                     if (prepStep == 4) {
                         report.forEach { Text("• $it", color = Mute, fontSize = 14.sp) }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            XpButton("افتح ألعابي", Modifier.weight(1f), fx = Fx.SELECT) { onGoGames() }
-                            XpButton("إعادة", Modifier.weight(1f), ghost = true) { runPrep() }
+                            XpButton(t("افتح ألعابي", "Open my games"), Modifier.weight(1f), fx = Fx.SELECT) { onGoGames() }
+                            XpButton(t("إعادة", "Redo"), Modifier.weight(1f), ghost = true) { runPrep() }
                         }
                     }
                 }
@@ -1053,27 +1188,29 @@ fun HomeScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Tile(
-                    "الحرارة", "${f1(m.temp)}°C",
-                    if (m.temp >= limit) "مرتفعة" else if (m.temp >= limit - 4f) "دافئة" else "مناسبة",
+                    t("الحرارة", "Temperature"), ltr("${f1(m.temp)}°C"),
+                    if (m.temp >= limit) t("مرتفعة", "High") else if (m.temp >= limit - 4f) t("دافئة", "Warm") else t("مناسبة", "Normal"),
                     heatColor(m.temp), (m.temp - 20f) / 30f, Modifier.weight(1f)
                 )
                 Tile(
-                    "البطارية", "${m.battery}%",
-                    if (m.charging) "تُشحن" else "على البطارية",
+                    t("البطارية", "Battery"), ltr("${m.battery}%"),
+                    if (m.charging) t("تُشحن", "Charging") else t("على البطارية", "On battery"),
                     if (m.battery < 20 && !m.charging) Bad else Ok, m.battery / 100f, Modifier.weight(1f)
                 )
             }
         }
         item {
             val ramPct = (m.ramFreeMb * 100 / m.ramTotalMb).toInt()
+            val stPct = (m.stFreeGb * 100f / m.stTotalGb).toInt()
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Tile(
-                    "الذاكرة الحرة", "${m.ramFreeMb} MB", "من ${m.ramTotalMb} MB",
+                    t("الذاكرة الحرة", "Free memory"), ltr("${m.ramFreeMb} MB"),
+                    t("من ${ltr("${m.ramTotalMb} MB")}", "of ${ltr("${m.ramTotalMb} MB")}"),
                     if (ramPct < 15) Bad else if (ramPct < 25) Warn else Ok, ramPct / 100f, Modifier.weight(1f)
                 )
-                val stPct = (m.stFreeGb * 100f / m.stTotalGb).toInt()
                 Tile(
-                    "التخزين الحر", "${f1(m.stFreeGb)} GB", "من ${f1(m.stTotalGb)} GB",
+                    t("التخزين الحر", "Free storage"), ltr("${f1(m.stFreeGb)} GB"),
+                    t("من ${ltr("${f1(m.stTotalGb)} GB")}", "of ${ltr("${f1(m.stTotalGb)} GB")}"),
                     if (stPct < 10) Bad else if (stPct < 20) Warn else Ok, stPct / 100f, Modifier.weight(1f)
                 )
             }
@@ -1082,8 +1219,8 @@ fun HomeScreen(
             val p = m.ping
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Tile(
-                    "زمن الاستجابة", if (p != null) "$p ms" else if (m.pingDone) "—" else "...",
-                    if (p != null) pingQuality(p) else "اضغط لإعادة القياس",
+                    t("زمن الاستجابة", "Latency"), if (p != null) ltr("$p ms") else if (m.pingDone) "—" else "...",
+                    if (p != null) pingQuality(p) else t("اضغط لإعادة القياس", "Tap to re-test"),
                     if (p == null) Mute else if (p <= 80) Ok else if (p <= 150) Warn else Bad,
                     if (p == null) 0f else 1f - (p / 300f), Modifier.weight(1f),
                     onClick = {
@@ -1094,30 +1231,33 @@ fun HomeScreen(
                     }
                 )
                 Tile(
-                    "الحالة الحرارية", thermalNames.getOrElse(m.thermal) { "—" }, "من النظام",
+                    t("الحالة الحرارية", "Thermal state"), thermalName(m.thermal), t("من النظام", "From system"),
                     if (m.thermal <= 1) Ok else if (m.thermal == 2) Warn else Bad, 1f - m.thermal / 6f, Modifier.weight(1f)
                 )
             }
         }
 
         if (issues.isNotEmpty()) {
-            item { SectionTitle("ما يستحق الانتباه") }
-            items(issues) { it ->
+            item { SectionTitle(t("ما يستحق الانتباه", "Needs attention")) }
+            items(issues) { issue ->
                 Panel {
-                    Text(it.title, fontWeight = FontWeight.Bold, color = Bone)
-                    Text(it.tip, color = Mute, fontSize = 14.sp)
-                    if (it.act != null) {
-                        XpButton(it.act.label, Modifier.fillMaxWidth(), ghost = true) { onAct(it.act) }
+                    Text(issue.title, fontWeight = FontWeight.Bold, color = Bone)
+                    Text(issue.tip, color = Mute, fontSize = 14.sp)
+                    val a = issue.act
+                    if (a != null) {
+                        XpButton(a.label(), Modifier.fillMaxWidth(), ghost = true) { onAct(a) }
                     }
                 }
             }
         } else {
             item {
                 Panel {
-                    Text("كل شيء جاهز. لا توجد مشاكل ظاهرة الآن.", color = Ok, fontWeight = FontWeight.Bold)
+                    Text(t("كل شيء جاهز. لا توجد مشاكل ظاهرة الآن.", "All set. No issues right now."), color = Ok, fontWeight = FontWeight.Bold)
                 }
             }
         }
+
+        item { SocialPanel() }
     }
 }
 
@@ -1130,19 +1270,19 @@ fun GamesScreen(games: SnapshotStateList<String>) {
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("ألعابي", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Bone, modifier = Modifier.weight(1f))
-            XpButton("إضافة لعبة", fx = Fx.SELECT) { showAdd = true }
+            Text(t("ألعابي", "My games"), fontSize = 26.sp, fontWeight = FontWeight.Black, color = Bone, modifier = Modifier.weight(1f))
+            XpButton(t("إضافة لعبة", "Add game"), fx = Fx.SELECT) { showAdd = true }
         }
         Panel {
             ToggleRow(
-                "عدم الإزعاج عند التشغيل",
-                "يكتم الإشعارات تلقائيًا قبل فتح اللعبة (يحتاج إذن عدم الإزعاج)",
+                t("عدم الإزعاج عند التشغيل", "Do Not Disturb on launch"),
+                t("يكتم الإشعارات تلقائيًا قبل فتح اللعبة (يحتاج إذن عدم الإزعاج)", "Silences notifications before opening a game (needs Do Not Disturb access)"),
                 dndOnLaunch
             ) {
                 dndOnLaunch = it
                 Prefs.dndOnLaunch = it
                 if (it && !dndGranted(ctx)) {
-                    toast(ctx, "امنح التطبيق إذن عدم الإزعاج")
+                    toast(ctx, t("امنح التطبيق إذن عدم الإزعاج", "Grant Do Not Disturb access to the app"))
                     openSettings(ctx, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                 }
             }
@@ -1154,12 +1294,15 @@ fun GamesScreen(games: SnapshotStateList<String>) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Image(
-                    painter = painterResource(R.drawable.xp_logo),
+                    painter = painterResource(R.drawable.app_logo),
                     contentDescription = null,
                     modifier = Modifier.size(160.dp).graphicsLayer { alpha = 0.45f }
                 )
-                Text("لم تضف أي لعبة بعد", fontWeight = FontWeight.Bold, color = Bone)
-                Text("اضغط «إضافة لعبة» واختر من تطبيقاتك المثبتة.", color = Mute, fontSize = 14.sp)
+                Text(t("لم تضف أي لعبة بعد", "No games added yet"), fontWeight = FontWeight.Bold, color = Bone)
+                Text(
+                    t("اضغط «إضافة لعبة» واختر من تطبيقاتك المثبتة.", "Tap “Add game” and pick from your installed apps."),
+                    color = Mute, fontSize = 14.sp
+                )
             }
         } else {
             LazyVerticalGrid(
@@ -1195,7 +1338,7 @@ fun GameCard(pkg: String, onRemove: () -> Unit) {
     val shape = RoundedCornerShape(18.dp)
     val play = {
         if (Prefs.dndOnLaunch && dndGranted(ctx)) setDnd(ctx, true)
-        if (!launchGame(ctx, pkg)) toast(ctx, "تعذّر تشغيل اللعبة، ربما حُذفت")
+        if (!launchGame(ctx, pkg)) toast(ctx, t("تعذّر تشغيل اللعبة، ربما حُذفت", "Couldn't launch the game; it may have been removed"))
     }
     Column(
         Modifier.clip(shape).background(Ink2).border(1.dp, Line, shape).padding(12.dp),
@@ -1204,14 +1347,14 @@ fun GameCard(pkg: String, onRemove: () -> Unit) {
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Icon(
-                Icons.Filled.Close, contentDescription = "إزالة",
+                Icons.Filled.Close, contentDescription = t("إزالة", "Remove"),
                 tint = Mute,
                 modifier = Modifier.size(22.dp).clip(CircleShape).clickable { tap(Fx.CLICK); onRemove() }
             )
         }
         Box(Modifier.clickable { tap(Fx.SELECT); play() }) { AppIcon(pkg, 64.dp) }
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, color = Bone, fontSize = 14.sp)
-        XpButton("تشغيل", Modifier.fillMaxWidth(), fx = Fx.SELECT) { play() }
+        XpButton(t("تشغيل", "Play"), Modifier.fillMaxWidth(), fx = Fx.SELECT) { play() }
     }
 }
 
@@ -1229,12 +1372,12 @@ fun AddGamesDialog(selected: SnapshotStateList<String>, onClose: () -> Unit) {
         containerColor = Ink2,
         titleContentColor = Bone,
         textContentColor = Bone,
-        title = { Text("اختر ألعابك", fontWeight = FontWeight.Black) },
+        title = { Text(t("اختر ألعابك", "Choose your games"), fontWeight = FontWeight.Black) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = q, onValueChange = { q = it }, singleLine = true,
-                    placeholder = { Text("ابحث بالاسم") }, modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text(t("ابحث بالاسم", "Search by name")) }, modifier = Modifier.fillMaxWidth()
                 )
                 val list = apps
                 if (list == null) {
@@ -1259,7 +1402,7 @@ fun AddGamesDialog(selected: SnapshotStateList<String>, onClose: () -> Unit) {
                                 AppIcon(a.pkg, 40.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(a.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                                    if (a.isGame) Text("لعبة", color = Amber, fontSize = 12.sp)
+                                    if (a.isGame) Text(t("لعبة", "Game"), color = Amber, fontSize = 12.sp)
                                 }
                                 Checkbox(
                                     checked = on,
@@ -1273,7 +1416,7 @@ fun AddGamesDialog(selected: SnapshotStateList<String>, onClose: () -> Unit) {
             }
         },
         confirmButton = {
-            XpButton("حفظ", fx = Fx.SUCCESS) {
+            XpButton(t("حفظ", "Save"), fx = Fx.SUCCESS) {
                 selected.clear()
                 selected.addAll(picks)
                 Prefs.games = picks.toList()
@@ -1281,21 +1424,21 @@ fun AddGamesDialog(selected: SnapshotStateList<String>, onClose: () -> Unit) {
             }
         },
         dismissButton = {
-            TextButton(onClick = { tap(Fx.CLICK); onClose() }) { Text("إلغاء", color = Mute) }
+            TextButton(onClick = { tap(Fx.CLICK); onClose() }) { Text(t("إلغاء", "Cancel"), color = Mute) }
         }
     )
 }
 
 // ------------------------------------------------------------ الأدوات
-val checklistItems = listOf(
-    "أغلقت التطبيقات المفتوحة",
-    "فعّلت عدم الإزعاج",
-    "الواي فاي مستقر والإشارة قوية",
-    "البطارية فوق 30% وأنا لا أشحن أثناء اللعب",
-    "ضبطت الرسوميات على متوسط أو أقل داخل اللعبة",
-    "أخرجت غطاء الهاتف إن كان يسخن",
-    "المساحة الحرة أكثر من 15%",
-    "حدّثت اللعبة والنظام"
+fun checklistItems(): List<String> = listOf(
+    t("أغلقت التطبيقات المفتوحة", "I closed open apps"),
+    t("فعّلت عدم الإزعاج", "I turned on Do Not Disturb"),
+    t("الواي فاي مستقر والإشارة قوية", "Wi-Fi is stable with a strong signal"),
+    t("البطارية فوق 30% وأنا لا أشحن أثناء اللعب", "Battery is above 30% and I'm not charging while playing"),
+    t("ضبطت الرسوميات على متوسط أو أقل داخل اللعبة", "Graphics are set to medium or lower in the game"),
+    t("أخرجت غطاء الهاتف إن كان يسخن", "I removed the phone case if it runs hot"),
+    t("المساحة الحرة أكثر من 15%", "More than 15% storage is free"),
+    t("حدّثت اللعبة والنظام", "Game and system are up to date")
 )
 
 @Composable
@@ -1305,8 +1448,7 @@ fun ToolsScreen(
     limit: Float,
     onDnd: (Boolean) -> Unit,
     onLimit: (Float) -> Unit,
-    onClean: () -> Unit,
-    games: Set<String>
+    onClean: () -> Unit
 ) {
     val ctx = LocalContext.current
     val tap = rememberTap()
@@ -1322,14 +1464,18 @@ fun ToolsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 14.dp, bottom = 24.dp)
     ) {
-        item { Text("الأدوات", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Bone) }
+        item { Text(t("الأدوات", "Tools"), fontSize = 26.sp, fontWeight = FontWeight.Black, color = Bone) }
 
         item {
             Panel {
-                SectionTitle("عدم الإزعاج")
-                ToggleRow("كتم الإشعارات أثناء اللعب", "يبقي المكالمات المهمة فقط ويمنع باقي المقاطعات", dnd) { on ->
+                SectionTitle(t("عدم الإزعاج", "Do Not Disturb"))
+                ToggleRow(
+                    t("كتم الإشعارات أثناء اللعب", "Silence notifications while gaming"),
+                    t("يبقي المكالمات المهمة فقط ويمنع باقي المقاطعات", "Keeps only priority calls and blocks other interruptions"),
+                    dnd
+                ) { on ->
                     if (!dndGranted(ctx)) {
-                        toast(ctx, "امنح التطبيق إذن عدم الإزعاج أولًا")
+                        toast(ctx, t("امنح التطبيق إذن عدم الإزعاج أولًا", "Grant Do Not Disturb access first"))
                         openSettings(ctx, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                     } else {
                         setDnd(ctx, on)
@@ -1341,32 +1487,53 @@ fun ToolsScreen(
 
         item {
             Panel {
-                SectionTitle("تنظيف الذاكرة")
-                Text("ينهي عمليات الخلفية القابلة للإنهاء ما عدا ألعابك. التأثير متوسط لأن أندرويد يعيد تشغيل بعضها.", color = Mute, fontSize = 14.sp)
-                Text("الحرة الآن: ${m.ramFreeMb} MB من ${m.ramTotalMb} MB", color = Bone, fontWeight = FontWeight.Bold)
-                XpButton("نظّف الآن", Modifier.fillMaxWidth(), fx = Fx.WHOOSH) { onClean() }
+                SectionTitle(t("تنظيف الذاكرة", "Clean memory"))
+                Text(
+                    t(
+                        "ينهي عمليات الخلفية القابلة للإنهاء ما عدا ألعابك. التأثير متوسط لأن أندرويد يعيد تشغيل بعضها.",
+                        "Ends background processes that can be ended, except your games. The effect is moderate because Android restarts some of them."
+                    ),
+                    color = Mute, fontSize = 14.sp
+                )
+                Text(
+                    t("الحرة الآن: ${ltr("${m.ramFreeMb} MB")} من ${ltr("${m.ramTotalMb} MB")}", "Free now: ${ltr("${m.ramFreeMb} MB")} of ${ltr("${m.ramTotalMb} MB")}"),
+                    color = Bone, fontWeight = FontWeight.Bold
+                )
+                XpButton(t("نظّف الآن", "Clean now"), Modifier.fillMaxWidth(), fx = Fx.WHOOSH) { onClean() }
             }
         }
 
         item {
             Panel {
-                SectionTitle("اختبار الاتصال")
+                SectionTitle(t("اختبار الاتصال", "Connection test"))
                 val r = pingRes
                 if (pingRunning) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
-                        Text("جارٍ القياس...", color = Mute)
+                        Text(t("جارٍ القياس...", "Measuring..."), color = Mute)
                     }
                 } else if (r == null) {
-                    Text("يقيس زمن الاستجابة والتذبذب، وهما سبب أغلب حالات اللاق.", color = Mute, fontSize = 14.sp)
+                    Text(
+                        t("يقيس زمن الاستجابة والتذبذب، وهما سبب أغلب حالات اللاق.", "Measures latency and jitter, the cause of most lag."),
+                        color = Mute, fontSize = 14.sp
+                    )
                 } else if (r.isEmpty()) {
-                    Text("تعذّر الاتصال. تحقق من الشبكة.", color = Bad, fontWeight = FontWeight.Bold)
+                    Text(t("تعذّر الاتصال. تحقق من الشبكة.", "Couldn't connect. Check your network."), color = Bad, fontWeight = FontWeight.Bold)
                 } else {
                     val avg = r.average().toInt()
-                    Text("المتوسط $avg ms • ${pingQuality(avg)}", color = Bone, fontWeight = FontWeight.Black, fontSize = 18.sp)
-                    Text("الأقل ${r.min()} ms • الأعلى ${r.max()} ms • التذبذب ${r.max() - r.min()} ms", color = Mute, fontSize = 14.sp)
+                    Text(
+                        t("المتوسط ${ltr("$avg ms")} • ${pingQuality(avg)}", "Average ${ltr("$avg ms")} • ${pingQuality(avg)}"),
+                        color = Bone, fontWeight = FontWeight.Black, fontSize = 18.sp
+                    )
+                    Text(
+                        t(
+                            "الأقل ${ltr("${r.min()} ms")} • الأعلى ${ltr("${r.max()} ms")} • التذبذب ${ltr("${r.max() - r.min()} ms")}",
+                            "Min ${ltr("${r.min()} ms")} • Max ${ltr("${r.max()} ms")} • Jitter ${ltr("${r.max() - r.min()} ms")}"
+                        ),
+                        color = Mute, fontSize = 14.sp
+                    )
                 }
-                XpButton("ابدأ الاختبار", Modifier.fillMaxWidth(), enabled = !pingRunning) {
+                XpButton(t("ابدأ الاختبار", "Start test"), Modifier.fillMaxWidth(), enabled = !pingRunning) {
                     scope.launch {
                         pingRunning = true
                         val res = measurePing(6)
@@ -1380,8 +1547,14 @@ fun ToolsScreen(
 
         item {
             Panel {
-                SectionTitle("تنبيه الحرارة")
-                Text("ينبّهك داخل التطبيق عند الوصول إلى ${limit.toInt()}°C (يعمل أثناء فتح التطبيق).", color = Mute, fontSize = 14.sp)
+                SectionTitle(t("تنبيه الحرارة", "Temperature alert"))
+                Text(
+                    t(
+                        "ينبّهك داخل التطبيق عند الوصول إلى ${ltr("${limit.toInt()}°C")} (يعمل أثناء فتح التطبيق).",
+                        "Alerts you inside the app at ${ltr("${limit.toInt()}°C")} (works while the app is open)."
+                    ),
+                    color = Mute, fontSize = 14.sp
+                )
                 Slider(
                     value = limit,
                     onValueChange = { onLimit(it) },
@@ -1395,14 +1568,14 @@ fun ToolsScreen(
 
         item {
             Panel {
-                SectionTitle("اختصارات النظام")
+                SectionTitle(t("اختصارات النظام", "System shortcuts"))
                 val shortcuts = listOf(
-                    "التخزين" to Settings.ACTION_INTERNAL_STORAGE_SETTINGS,
-                    "توفير الطاقة" to Settings.ACTION_BATTERY_SAVER_SETTINGS,
-                    "الشاشة والتحديث" to Settings.ACTION_DISPLAY_SETTINGS,
-                    "خيارات المطور" to Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
-                    "الواي فاي" to Settings.ACTION_WIFI_SETTINGS,
-                    "تحسين البطارية" to Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                    t("التخزين", "Storage") to Settings.ACTION_INTERNAL_STORAGE_SETTINGS,
+                    t("توفير الطاقة", "Battery saver") to Settings.ACTION_BATTERY_SAVER_SETTINGS,
+                    t("الشاشة والتحديث", "Display & refresh rate") to Settings.ACTION_DISPLAY_SETTINGS,
+                    t("خيارات المطور", "Developer options") to Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
+                    t("الواي فاي", "Wi-Fi") to Settings.ACTION_WIFI_SETTINGS,
+                    t("تحسين البطارية", "Battery optimization") to Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
                 )
                 shortcuts.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1413,7 +1586,10 @@ fun ToolsScreen(
                     }
                 }
                 Text(
-                    "نصيحة: في خيارات المطور اجعل مقياس الرسوم المتحركة 0.5x لواجهة أسرع. لتفعيلها اضغط 7 مرات على رقم الإصدار في «حول الهاتف».",
+                    t(
+                        "نصيحة: في خيارات المطور اجعل مقياس الرسوم المتحركة 0.5x لواجهة أسرع. لتفعيلها اضغط 7 مرات على رقم الإصدار في «حول الهاتف».",
+                        "Tip: in Developer options set the animation scale to 0.5x for a snappier UI. To enable them, tap Build number 7 times in “About phone”."
+                    ),
                     color = Mute, fontSize = 13.sp
                 )
             }
@@ -1421,8 +1597,8 @@ fun ToolsScreen(
 
         item {
             Panel {
-                SectionTitle("قائمة التجهيز قبل اللعب")
-                checklistItems.forEachIndexed { i, label ->
+                SectionTitle(t("قائمة التجهيز قبل اللعب", "Pre-game checklist"))
+                checklistItems().forEachIndexed { i, label ->
                     val on = i in checks
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
@@ -1437,7 +1613,7 @@ fun ToolsScreen(
                         Text(label, color = if (on) Mute else Bone)
                     }
                 }
-                XpButton("إعادة التصفير", Modifier.fillMaxWidth(), ghost = true) {
+                XpButton(t("إعادة التصفير", "Reset"), Modifier.fillMaxWidth(), ghost = true) {
                     checks.clear()
                     Prefs.checks = emptySet()
                 }
@@ -1448,22 +1624,27 @@ fun ToolsScreen(
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.SettingsIcon, contentDescription = null, tint = Mute)
-                    SectionTitle("الإعدادات")
+                    SectionTitle(t("الإعدادات", "Settings"))
                 }
-                ToggleRow("الأصوات", "أصوات احترافية عند الضغط على الأزرار", sound) {
+                Text(t("اللغة", "Language"), color = Mute, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    XpButton("العربية", Modifier.weight(1f), fx = Fx.SELECT, ghost = !L.ar) { setLang(true) }
+                    XpButton("English", Modifier.weight(1f), fx = Fx.SELECT, ghost = L.ar) { setLang(false) }
+                }
+                ToggleRow(t("الأصوات", "Sounds"), t("أصوات احترافية عند الضغط على الأزرار", "Pro sound effects when you tap buttons"), sound) {
                     sound = it
                     Prefs.sound = it
                     Sfx.enabled = it
                     if (it) Sfx.play(Fx.SUCCESS)
                 }
-                ToggleRow("الاهتزاز", "اهتزاز خفيف مع كل ضغطة", haptics) {
+                ToggleRow(t("الاهتزاز", "Vibration"), t("اهتزاز خفيف مع كل ضغطة", "Light vibration on every tap"), haptics) {
                     haptics = it
                     Prefs.haptics = it
                 }
-                Text("جرّب الأصوات", color = Mute, fontSize = 13.sp)
+                Text(t("جرّب الأصوات", "Try the sounds"), color = Mute, fontSize = 13.sp)
                 val fxs = listOf(
-                    "نقرة" to Fx.CLICK, "اختيار" to Fx.SELECT, "نجاح" to Fx.SUCCESS,
-                    "خطأ" to Fx.ERROR, "تعزيز" to Fx.BOOST, "ووش" to Fx.WHOOSH
+                    t("نقرة", "Click") to Fx.CLICK, t("اختيار", "Select") to Fx.SELECT, t("نجاح", "Success") to Fx.SUCCESS,
+                    t("خطأ", "Error") to Fx.ERROR, t("تعزيز", "Boost") to Fx.BOOST, t("ووش", "Whoosh") to Fx.WHOOSH
                 )
                 fxs.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1477,10 +1658,17 @@ fun ToolsScreen(
 
         item {
             Panel {
-                SectionTitle("ما يفعله التطبيق وما لا يفعله")
-                Text("يفعل: يراقب الحرارة والذاكرة والتخزين والاتصال، يكتم الإشعارات، ينهي عمليات الخلفية القابلة للإنهاء، ويوصلك لإعدادات النظام المؤثرة.", color = Mute, fontSize = 14.sp)
-                Text("لا يفعل: لا يرفع سرعة المعالج ولا يزيد الإطارات. أندرويد لا يسمح بذلك لأي تطبيق عادي. أكبر تحسين يأتي من خفض الرسوميات داخل اللعبة ومن الشبكة والتبريد.", color = Mute, fontSize = 14.sp)
+                SectionTitle(t("ما يفعله التطبيق", "What the app does"))
+                Text(
+                    t(
+                        "يراقب الحرارة والذاكرة والتخزين والاتصال، يكتم الإشعارات، ينهي عمليات الخلفية القابلة للإنهاء، ويوصلك لإعدادات النظام المؤثرة.",
+                        "Monitors temperature, memory, storage and connection, silences notifications, ends background processes that can be ended, and takes you to the system settings that matter."
+                    ),
+                    color = Mute, fontSize = 14.sp
+                )
             }
         }
+
+        item { SocialPanel() }
     }
 }

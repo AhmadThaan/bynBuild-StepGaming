@@ -1,4 +1,4 @@
-# XP Game Zone
+# Step Gaming
 
 تطبيق أندرويد بلغة Kotlin، كل الشيفرة في ملف واحد:
 `app/src/main/java/com/xp/gamezone/MainActivity.kt`
