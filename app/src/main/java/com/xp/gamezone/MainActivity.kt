@@ -1,8 +1,10 @@
 package com.xp.gamezone
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
@@ -14,6 +16,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
@@ -88,6 +91,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -128,13 +132,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.startapp.sdk.ads.banner.Banner
-import com.startapp.sdk.adsbase.Ad
-import com.startapp.sdk.adsbase.StartAppAd
-import com.startapp.sdk.adsbase.StartAppSDK
-import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener
-import com.startapp.sdk.adsbase.adlisteners.AdEventListener
-import com.startapp.sdk.adsbase.adlisteners.VideoListener
+import com.wortise.ads.AdError
+import com.wortise.ads.AdSize
+import com.wortise.ads.RevenueData
+import com.wortise.ads.WortiseSdk
+import com.wortise.ads.banner.BannerAd
+import com.wortise.ads.interstitial.InterstitialAd
+import com.wortise.ads.rewarded.RewardedAd
+import com.wortise.ads.rewarded.models.Reward
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.exp
@@ -347,84 +352,157 @@ fun rememberTap(): (Fx) -> Unit {
     }
 }
 
-// ------------------------------------------------------------ الإعلانات (Start.io)
-const val STARTIO_APP_ID = "211104021"
+// ------------------------------------------------------------ الإعلانات (Wortise)
+const val WORTISE_APP_KEY = "15ab9c25-a5e6-47e2-adf8-4c0560101cb8"
+const val AD_BANNER_ID = "c75f09d6-6608-48b5-8b19-21f7e479d006"
+const val AD_INTERSTITIAL_ID = "f62ef673-2a77-4b68-b95a-1920becf6b25"
+const val AD_REWARDED_ID = "e77489a2-5a91-40fb-914a-20b48a3415e5"
+const val INTERSTITIAL_COOLDOWN_MS = 30_000L
+
+fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
 
 object Ads {
-    private var ad: StartAppAd? = null
-    private var ready = false
-    private var loading = false
-    private var completed = false
-    private var onDone: (() -> Unit)? = null
+    private var interstitial: InterstitialAd? = null
+    private var rewarded: RewardedAd? = null
+    private var lastInterstitialAt = 0L
+    private var afterInterstitial: (() -> Unit)? = null
+    private var afterRewarded: (() -> Unit)? = null
 
-    /** يحمّل إعلان الفيديو بمكافأة مسبقًا. */
-    fun preload(ctx: Context) {
-        if (ready || loading) return
-        loading = true
+    /** تُستدعى بعد WortiseSdk.initialize: تنشئ الإعلانات وتحمّلها مسبقًا. */
+    fun setup(ctx: Context) {
         try {
-            val a = StartAppAd(ctx)
-            a.setVideoListener(object : VideoListener {
-                override fun onVideoCompleted() {
-                    completed = true
+            val i = InterstitialAd(ctx, AD_INTERSTITIAL_ID)
+            i.listener = object : InterstitialAd.Listener() {
+                override fun onInterstitialClicked(ad: InterstitialAd) {}
+                override fun onInterstitialDismissed(ad: InterstitialAd) {
+                    finishInterstitial()
+                    ad.loadAd()
                 }
-            })
-            a.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, object : AdEventListener {
-                override fun onReceiveAd(p0: Ad) {
-                    ad = a
-                    ready = true
-                    loading = false
+                override fun onInterstitialFailedToLoad(ad: InterstitialAd, error: AdError) {}
+                override fun onInterstitialFailedToShow(ad: InterstitialAd, error: AdError) {
+                    finishInterstitial()
+                    ad.loadAd()
                 }
-
-                override fun onFailedToReceiveAd(p0: Ad?) {
-                    ad = null
-                    ready = false
-                    loading = false
-                }
-            })
+                override fun onInterstitialImpression(ad: InterstitialAd) {}
+                override fun onInterstitialLoaded(ad: InterstitialAd) {}
+                override fun onInterstitialRevenuePaid(ad: InterstitialAd, data: RevenueData) {}
+                override fun onInterstitialShown(ad: InterstitialAd) {}
+            }
+            i.loadAd()
+            interstitial = i
         } catch (_: Throwable) {
-            loading = false
+        }
+        try {
+            val r = RewardedAd(ctx, AD_REWARDED_ID)
+            r.listener = object : RewardedAd.Listener() {
+                override fun onRewardedClicked(ad: RewardedAd) {}
+                override fun onRewardedCompleted(ad: RewardedAd, reward: Reward) {}
+                override fun onRewardedDismissed(ad: RewardedAd) {
+                    finishRewarded()
+                    ad.loadAd()
+                }
+                override fun onRewardedFailedToLoad(ad: RewardedAd, error: AdError) {}
+                override fun onRewardedFailedToShow(ad: RewardedAd, error: AdError) {
+                    finishRewarded()
+                    ad.loadAd()
+                }
+                override fun onRewardedImpression(ad: RewardedAd) {}
+                override fun onRewardedLoaded(ad: RewardedAd) {}
+                override fun onRewardedRevenuePaid(ad: RewardedAd, data: RevenueData) {}
+                override fun onRewardedShown(ad: RewardedAd) {}
+            }
+            r.loadAd()
+            rewarded = r
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun finishInterstitial() {
+        val cb = afterInterstitial
+        afterInterstitial = null
+        cb?.invoke()
+    }
+
+    private fun finishRewarded() {
+        val cb = afterRewarded
+        afterRewarded = null
+        cb?.invoke()
+    }
+
+    private fun cooledDown(): Boolean =
+        SystemClock.elapsedRealtime() - lastInterstitialAt >= INTERSTITIAL_COOLDOWN_MS
+
+    /** يعرض إعلانًا بينيًا إن كان جاهزًا ومرّت 30 ثانية على آخر إعلان بيني. يعيد true إن عُرض. */
+    fun showInterstitialIfReady(activity: Activity?, then: (() -> Unit)? = null): Boolean {
+        val ad = interstitial
+        if (activity == null || ad == null || !cooledDown()) return false
+        return try {
+            if (!ad.isAvailable) {
+                false
+            } else {
+                lastInterstitialAt = SystemClock.elapsedRealtime()
+                afterInterstitial = then
+                ad.showAd(activity)
+                true
+            }
+        } catch (_: Throwable) {
+            afterInterstitial = null
+            false
         }
     }
 
     /**
-     * يعرض إعلان المكافأة ثم ينفّذ [proceed] عند اكتمال المشاهدة.
-     * إن لم يتوفر إعلان أو فشل العرض ينفّذ [proceed] مباشرة.
+     * يعرض فيديو المكافأة ثم ينفّذ [proceed] عند إغلاقه.
+     * إن لم يتوفر فيديو يجرّب الإعلان البيني، وإن لم يتوفر ينفّذ [proceed] مباشرة.
      */
-    fun showThen(ctx: Context, proceed: () -> Unit) {
-        val a = ad
-        if (!ready || a == null) {
-            preload(ctx)
-            proceed()
-            return
+    fun showRewardedThen(activity: Activity?, proceed: () -> Unit) {
+        val ad = rewarded
+        if (activity != null && ad != null) {
+            try {
+                if (ad.isAvailable) {
+                    // يمنع ظهور بيني مباشرة بعد الفيديو
+                    lastInterstitialAt = SystemClock.elapsedRealtime()
+                    afterRewarded = proceed
+                    ad.showAd(activity)
+                    return
+                }
+                ad.loadAd()
+            } catch (_: Throwable) {
+                afterRewarded = null
+            }
         }
-        completed = false
-        onDone = proceed
-        ready = false
-        ad = null
-        try {
-            a.showAd(object : AdDisplayListener {
-                override fun adHidden(p0: Ad?) {
-                    val cb = onDone
-                    onDone = null
-                    if (completed) cb?.invoke()
-                    preload(ctx)
-                }
+        if (!showInterstitialIfReady(activity, proceed)) proceed()
+    }
 
-                override fun adDisplayed(p0: Ad?) {}
-                override fun adClicked(p0: Ad?) {}
+    fun destroy() {
+        try { interstitial?.destroy() } catch (_: Throwable) {}
+        try { rewarded?.destroy() } catch (_: Throwable) {}
+        interstitial = null
+        rewarded = null
+    }
+}
 
-                override fun adNotDisplayed(p0: Ad?) {
-                    val cb = onDone
-                    onDone = null
-                    cb?.invoke()
-                    preload(ctx)
-                }
-            })
-        } catch (_: Throwable) {
-            onDone = null
-            proceed()
+@Composable
+fun BannerSlot() {
+    val ctx = LocalContext.current
+    val banner = remember {
+        BannerAd(ctx).apply {
+            adSize = AdSize.HEIGHT_50
+            adUnitId = AD_BANNER_ID
         }
     }
+    DisposableEffect(banner) { onDispose { banner.destroy() } }
+    AndroidView(
+        factory = { banner.apply { loadAd() } },
+        modifier = Modifier.fillMaxWidth().height(50.dp)
+    )
 }
 
 // ------------------------------------------------------------ التخزين المحلي
@@ -737,14 +815,19 @@ fun cleanMemory(c: Context, keep: Set<String>): Pair<Long, Long> {
 
 // ------------------------------------------------------------ النشاط الرئيسي
 class MainActivity : ComponentActivity() {
+    override fun onDestroy() {
+        Ads.destroy()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(applicationContext)
-        StartAppSDK.init(this, STARTIO_APP_ID, false)
+        WortiseSdk.initialize(this, WORTISE_APP_KEY)
         L.ar = Prefs.lang == "ar"
         Sfx.enabled = Prefs.sound
         Sfx.init()
-        Ads.preload(this)
+        Ads.setup(this)
         setContent {
             XpTheme {
                 CompositionLocalProvider(
@@ -975,6 +1058,14 @@ fun XpApp() {
     val hot = m.temp >= limit
     LaunchedEffect(hot) { if (hot) tap(Fx.ERROR) }
 
+    val activity = ctx.findActivity()
+    val goTab: (Int) -> Unit = { n ->
+        if (n != tab) {
+            tab = n
+            Ads.showInterstitialIfReady(activity)
+        }
+    }
+
     val doAct: (Act) -> Unit = { a ->
         when (a) {
             Act.STORAGE -> openSettings(ctx, Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
@@ -998,6 +1089,7 @@ fun XpApp() {
                     t("الذاكرة الحرة الآن ${ltr("${r.second} MB")} (+${ltr("$freed")})", "Free memory now ${ltr("${r.second} MB")} (+${ltr("$freed")})")
                 )
                 tap(Fx.SUCCESS)
+                Ads.showInterstitialIfReady(activity)
             }
         }
     }
@@ -1005,13 +1097,18 @@ fun XpApp() {
     Box(Modifier.fillMaxSize().background(Ink)) {
         Scaffold(
             containerColor = Ink,
-            bottomBar = { BottomBar(tab) { tab = it } }
+            bottomBar = {
+                Column {
+                    BannerSlot()
+                    BottomBar(tab) { goTab(it) }
+                }
+            }
         ) { pad ->
             Box(Modifier.padding(pad).statusBarsPadding()) {
                 when (tab) {
                     0 -> HomeScreen(
                         m = m, limit = limit, games = games.toSet(),
-                        onMetrics = { m = it }, onAct = doAct, onGoGames = { tab = 1 }
+                        onMetrics = { m = it }, onAct = doAct, onGoGames = { goTab(1) }
                     )
                     1 -> GamesScreen(games)
                     else -> ToolsScreen(
@@ -1167,6 +1264,7 @@ fun HomeScreen(
     onGoGames: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val activity = ctx.findActivity()
     val tap = rememberTap()
     val scope = rememberCoroutineScope()
     val (score, issues) = assess(m, limit)
@@ -1253,7 +1351,9 @@ fun HomeScreen(
                         t("فحص سريع، تنظيف الذاكرة، عدم الإزعاج، واختبار الاتصال في ضغطة واحدة.", "Quick scan, memory cleanup, Do Not Disturb and a connection test in one tap."),
                         color = Mute, fontSize = 14.sp
                     )
-                    XpButton(t("ابدأ التجهيز", "Start prep"), Modifier.fillMaxWidth(), fx = Fx.CLICK) { runPrep() }
+                    XpButton(t("ابدأ التجهيز", "Start prep"), Modifier.fillMaxWidth(), fx = Fx.CLICK) {
+                        Ads.showRewardedThen(activity) { runPrep() }
+                    }
                 } else {
                     steps.forEachIndexed { i, s ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1350,10 +1450,6 @@ fun HomeScreen(
 
         item { SocialPanel() }
     }
-    AndroidView(
-        factory = { c -> Banner(c) },
-        modifier = Modifier.fillMaxWidth().height(50.dp)
-    )
     }
 }
 
@@ -1442,8 +1538,7 @@ fun GameCard(pkg: String, onRemove: () -> Unit) {
         }
         Unit
     }
-    // إعلان فيديو بمكافأة أولًا، وإن لم يتوفر تُفتح اللعبة مباشرة
-    val play = { Ads.showThen(ctx) { start() } }
+    val play = { start() }
     Column(
         Modifier.clip(shape).background(Ink2).border(1.dp, Line, shape).padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
