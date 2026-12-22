@@ -16,6 +16,8 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.Environment
 import android.os.PowerManager
@@ -132,14 +134,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.wortise.ads.AdError
 import com.wortise.ads.AdSize
-import com.wortise.ads.RevenueData
 import com.wortise.ads.WortiseSdk
 import com.wortise.ads.banner.BannerAd
 import com.wortise.ads.interstitial.InterstitialAd
 import com.wortise.ads.rewarded.RewardedAd
-import com.wortise.ads.rewarded.models.Reward
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.exp
@@ -372,68 +371,60 @@ object Ads {
     private var interstitial: InterstitialAd? = null
     private var rewarded: RewardedAd? = null
     private var lastInterstitialAt = 0L
-    private var afterInterstitial: (() -> Unit)? = null
-    private var afterRewarded: (() -> Unit)? = null
+
+    // الإعلان يفتح شاشة منفصلة، فنعرف أنه أُغلق من توقف نشاط التطبيق ثم عودته (بدون مستمعي SDK)
+    private val handler = Handler(Looper.getMainLooper())
+    private var awaiting = 0 // 0 لا شيء، 1 بيني، 2 مكافأة
+    private var leftApp = false
+    private var afterShow: (() -> Unit)? = null
+    private var timeout: Runnable? = null
 
     /** تُستدعى بعد WortiseSdk.initialize: تنشئ الإعلانات وتحمّلها مسبقًا. */
     fun setup(ctx: Context) {
         try {
             val i = InterstitialAd(ctx, AD_INTERSTITIAL_ID)
-            i.listener = object : InterstitialAd.Listener() {
-                override fun onInterstitialClicked(ad: InterstitialAd) {}
-                override fun onInterstitialDismissed(ad: InterstitialAd) {
-                    finishInterstitial()
-                    ad.loadAd()
-                }
-                override fun onInterstitialFailedToLoad(ad: InterstitialAd, error: AdError) {}
-                override fun onInterstitialFailedToShow(ad: InterstitialAd, error: AdError) {
-                    finishInterstitial()
-                    ad.loadAd()
-                }
-                override fun onInterstitialImpression(ad: InterstitialAd) {}
-                override fun onInterstitialLoaded(ad: InterstitialAd) {}
-                override fun onInterstitialRevenuePaid(ad: InterstitialAd, data: RevenueData) {}
-                override fun onInterstitialShown(ad: InterstitialAd) {}
-            }
             i.loadAd()
             interstitial = i
         } catch (_: Throwable) {
         }
         try {
             val r = RewardedAd(ctx, AD_REWARDED_ID)
-            r.listener = object : RewardedAd.Listener() {
-                override fun onRewardedClicked(ad: RewardedAd) {}
-                override fun onRewardedCompleted(ad: RewardedAd, reward: Reward) {}
-                override fun onRewardedDismissed(ad: RewardedAd) {
-                    finishRewarded()
-                    ad.loadAd()
-                }
-                override fun onRewardedFailedToLoad(ad: RewardedAd, error: AdError) {}
-                override fun onRewardedFailedToShow(ad: RewardedAd, error: AdError) {
-                    finishRewarded()
-                    ad.loadAd()
-                }
-                override fun onRewardedImpression(ad: RewardedAd) {}
-                override fun onRewardedLoaded(ad: RewardedAd) {}
-                override fun onRewardedRevenuePaid(ad: RewardedAd, data: RevenueData) {}
-                override fun onRewardedShown(ad: RewardedAd) {}
-            }
             r.loadAd()
             rewarded = r
         } catch (_: Throwable) {
         }
     }
 
-    private fun finishInterstitial() {
-        val cb = afterInterstitial
-        afterInterstitial = null
+    private fun begin(kind: Int, cb: (() -> Unit)?) {
+        awaiting = kind
+        afterShow = cb
+        leftApp = false
+        timeout?.let { handler.removeCallbacks(it) }
+        val r = Runnable { if (awaiting != 0 && !leftApp) finish() } // الإعلان لم يُفتح
+        timeout = r
+        handler.postDelayed(r, 5000)
+    }
+
+    private fun finish() {
+        val kind = awaiting
+        awaiting = 0
+        timeout?.let { handler.removeCallbacks(it) }
+        timeout = null
+        try {
+            if (kind == 1) interstitial?.loadAd() else if (kind == 2) rewarded?.loadAd()
+        } catch (_: Throwable) {
+        }
+        val cb = afterShow
+        afterShow = null
         cb?.invoke()
     }
 
-    private fun finishRewarded() {
-        val cb = afterRewarded
-        afterRewarded = null
-        cb?.invoke()
+    fun onActivityPaused() {
+        if (awaiting != 0) leftApp = true
+    }
+
+    fun onActivityResumed() {
+        if (awaiting != 0 && leftApp) finish()
     }
 
     private fun cooledDown(): Boolean =
@@ -442,18 +433,19 @@ object Ads {
     /** يعرض إعلانًا بينيًا إن كان جاهزًا ومرّت 30 ثانية على آخر إعلان بيني. يعيد true إن عُرض. */
     fun showInterstitialIfReady(activity: Activity?, then: (() -> Unit)? = null): Boolean {
         val ad = interstitial
-        if (activity == null || ad == null || !cooledDown()) return false
+        if (activity == null || ad == null || awaiting != 0 || !cooledDown()) return false
         return try {
             if (!ad.isAvailable) {
                 false
             } else {
                 lastInterstitialAt = SystemClock.elapsedRealtime()
-                afterInterstitial = then
+                begin(1, then)
                 ad.showAd(activity)
                 true
             }
         } catch (_: Throwable) {
-            afterInterstitial = null
+            awaiting = 0
+            afterShow = null
             false
         }
     }
@@ -464,18 +456,18 @@ object Ads {
      */
     fun showRewardedThen(activity: Activity?, proceed: () -> Unit) {
         val ad = rewarded
-        if (activity != null && ad != null) {
+        if (activity != null && ad != null && awaiting == 0) {
             try {
                 if (ad.isAvailable) {
-                    // يمنع ظهور بيني مباشرة بعد الفيديو
-                    lastInterstitialAt = SystemClock.elapsedRealtime()
-                    afterRewarded = proceed
+                    lastInterstitialAt = SystemClock.elapsedRealtime() // لا بيني مباشرة بعد الفيديو
+                    begin(2, proceed)
                     ad.showAd(activity)
                     return
                 }
                 ad.loadAd()
             } catch (_: Throwable) {
-                afterRewarded = null
+                awaiting = 0
+                afterShow = null
             }
         }
         if (!showInterstitialIfReady(activity, proceed)) proceed()
@@ -815,6 +807,16 @@ fun cleanMemory(c: Context, keep: Set<String>): Pair<Long, Long> {
 
 // ------------------------------------------------------------ النشاط الرئيسي
 class MainActivity : ComponentActivity() {
+    override fun onPause() {
+        Ads.onActivityPaused()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Ads.onActivityResumed()
+    }
+
     override fun onDestroy() {
         Ads.destroy()
         super.onDestroy()
